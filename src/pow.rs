@@ -42,13 +42,16 @@ struct Template {
 
 impl Template {
     fn new(config: &[Value]) -> Self {
-        let head = serde_json::to_string(&Value::Array(config[..3].to_vec())).unwrap_or_default();
-        let mid = serde_json::to_string(&Value::Array(config[4..9].to_vec())).unwrap_or_default();
-        let tail = serde_json::to_string(&Value::Array(config[10..].to_vec())).unwrap_or_default();
+        let head = serde_json::to_string(&Value::Array(config.get(..3).unwrap_or(&[]).to_vec())).unwrap_or_default();
+        let mid = serde_json::to_string(&Value::Array(config.get(4..9).unwrap_or(&[]).to_vec())).unwrap_or_default();
+        let tail = serde_json::to_string(&Value::Array(config.get(10..).unwrap_or(&[]).to_vec())).unwrap_or_default();
+        let head_body = head.strip_suffix(']').unwrap_or(&head);
+        let mid_body = mid.strip_prefix('[').unwrap_or(&mid).strip_suffix(']').unwrap_or_else(|| mid.strip_prefix('[').unwrap_or(&mid));
+        let tail_body = tail.strip_prefix('[').unwrap_or(&tail);
         Self {
-            s1: format!("{},", &head[..head.len().saturating_sub(1)]),
-            s2: format!(",{},", &mid[1..mid.len().saturating_sub(1)]),
-            s3: format!(",{}", &tail[1..]),
+            s1: format!("{head_body},"),
+            s2: format!(",{mid_body},"),
+            s3: format!(",{tail_body}"),
         }
     }
 }
@@ -68,8 +71,8 @@ impl Template {
 fn login_config(ua: &str) -> Result<Vec<Value>> {
     let r = util::random_bytes(32)?;
     let now = util::now_ms();
-    let perf_now = 1000.0 + random_f64_from_seed(&r[..8]) * 49000.0;
-    let r1 = random_f64_from_seed(&r[8..16]);
+    let perf_now = 1000.0 + random_f64_from_seed(r.get(..8).unwrap_or(&r)) * 49000.0;
+    let r1 = random_f64_from_seed(r.get(8..16).unwrap_or(&r));
     let nav_props = ["vendorSub-undefined", "plugins-undefined", "mimeTypes-undefined", "hardwareConcurrency-undefined"];
     let doc_props = ["location", "implementation", "URL", "documentURI", "compatMode"];
     let obj_props = ["Object", "Function", "Array", "Number", "parseFloat", "undefined"];
@@ -119,7 +122,7 @@ pub fn build_login_sentinel_tokens(ua: &str, _did: &str, _flow: &str, seed: Opti
                 input.extend_from_slice(seed.as_bytes());
                 input.extend_from_slice(enc.as_bytes());
                 let hex = fnv1a32_hex(&input);
-                let prefix = &hex[..diff.len().min(hex.len())];
+                let prefix = hex.get(..diff.len().min(hex.len())).unwrap_or(&hex);
                 if diff.len() <= hex.len() && prefix <= diff {
                     return Ok(format!("gAAAAAB{enc}~S"));
                 }
@@ -153,10 +156,10 @@ fn web_config(ua: &str, script_source: &str, data_build: &str) -> Result<Vec<Val
         time_str.truncate(idx);
         time_str.push_str(" GMT-0500 (Eastern Standard Time)");
     }
-    let pick = |offset: usize, len: usize| (r[offset] as usize) % len;
+    let pick = |offset: usize, len: usize| (r.get(offset).copied().unwrap_or(0) as usize) % len;
     let cores = [8u32, 16, 24, 32];
     let screens = [3000u32, 2340, 4000, 6000];
-    let elapsed = 12345.0 + (r[20] as f64) * 10.0;
+    let elapsed = 12345.0 + (r.get(20).copied().unwrap_or(0) as f64) * 10.0;
     Ok(vec![
         json!(screens[pick(0, screens.len())]),
         json!(time_str),
@@ -167,7 +170,7 @@ fn web_config(ua: &str, script_source: &str, data_build: &str) -> Result<Vec<Val
         json!(data_build),
         json!("en-US"),
         json!("en-US,es-US,en,es"),
-        json!(random_f64_from_seed(&r[..8])),
+        json!(random_f64_from_seed(r.get(..8).unwrap_or(&r))),
         json!(NAV_KEYS[pick(1, NAV_KEYS.len())]),
         json!(DOC_KEYS[pick(2, DOC_KEYS.len())]),
         json!(WINDOW_KEYS[pick(3, WINDOW_KEYS.len())]),
@@ -187,7 +190,7 @@ pub fn build_web_p_token(ua: &str, script_source: &str, data_build: &str) -> Res
 }
 
 pub fn build_web_proof_token(seed: &str, difficulty: &str, ua: &str, script_source: &str, data_build: &str) -> Result<String> {
-    let target = hex_to_bytes(difficulty).ok_or_else(|| Error::new("无效的 PoW difficulty"))?;
+    let target = hex_to_bytes(difficulty).ok_or_else(|| Error::http(502, "上游 PoW difficulty 格式无效").with_code("invalid_pow_difficulty"))?;
     let config = web_config(ua, script_source, data_build)?;
     let tpl = Template::new(&config);
     for nonce in 0..500_000u64 {
@@ -197,7 +200,8 @@ pub fn build_web_proof_token(seed: &str, difficulty: &str, ua: &str, script_sour
         hasher.update(seed.as_bytes());
         hasher.update(enc.as_bytes());
         let digest = hasher.finalize();
-        if digest[..target.len()].cmp(target.as_slice()) != std::cmp::Ordering::Greater {
+        let digest_bytes: &[u8] = &digest;
+        if digest_bytes.get(..target.len()).map(|p| p.cmp(target.as_slice())) != Some(std::cmp::Ordering::Greater) {
             return Ok(format!("gAAAAAB{enc}"));
         }
     }
@@ -205,11 +209,26 @@ pub fn build_web_proof_token(seed: &str, difficulty: &str, ua: &str, script_sour
 }
 
 fn hex_to_bytes(s: &str) -> Option<Vec<u8>> {
+    fn nibble(b: u8) -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    }
+
     let t = s.trim();
-    if t.len() % 2 != 0 || t.len() > 128 {
+    let bytes = t.as_bytes();
+    if bytes.is_empty() || bytes.len() % 2 != 0 || bytes.len() > 128 {
         return None;
     }
-    (0..t.len() / 2).map(|i| u8::from_str_radix(&t[i * 2..i * 2 + 2], 16).ok()).collect()
+    // 直接按字节两两解析，绝不按字节下标切 &str（上游 difficulty 含多字节 UTF-8 时不 panic）。
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks_exact(2) {
+        out.push((nibble(pair[0])? << 4) | nibble(pair[1])?);
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -268,5 +287,24 @@ mod tests {
             }
         }
         assert!(solved);
+    }
+
+    #[test]
+    fn hex_to_bytes_rejects_non_ascii_and_malformed_without_panic() {
+        assert_eq!(hex_to_bytes("00ff"), Some(vec![0x00, 0xff]));
+        assert_eq!(hex_to_bytes("  ABcD  "), Some(vec![0xab, 0xcd]));
+        assert_eq!(hex_to_bytes("0000000000000000"), Some(vec![0u8; 8]));
+        assert_eq!(hex_to_bytes(&"ab".repeat(64)).map(|v| v.len()), Some(64));
+        for bad in [
+            "中0", "a中", "中中", "éé", "", "   ", "abc", "0", &"ab".repeat(65), "0\n0", "gg", "0x", "-1",
+        ] {
+            assert_eq!(hex_to_bytes(bad), None, "expected rejection for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn template_short_config_does_not_panic() {
+        let tpl = Template::new(&[json!(1), json!(2)]);
+        assert!(!tpl.payload(1, 2).is_empty());
     }
 }

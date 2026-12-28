@@ -12,15 +12,15 @@
 
 | 能力 | 对外接口（Agent2API 网关标准入口） | 说明 |
 | --- | --- | --- |
-| 模型列表 | `GET /v1/models` | 默认生图模型 ID：`gpt-image-2.6`（另兼容 `gpt-image-2` / `auto` 入参映射到网页 `auto` 模型） |
-| 文生图 | `POST /v1/images/generations` | ChatGPT 网页 `/backend-api/f/conversation`（`picture_v2`）通道；支持 `prompt`、`n`(1–4)、`size`、`quality`、`response_format`(`b64_json`/`url`) |
-| 图生图 / 改图 | `POST /v1/images/edits` | 支持 multipart 上传 `image` 文件（可多文件）或 JSON `images: [{"image_url": "..."}]`（内联 data URL 或公网 HTTPS 图）；不支持 mask 局部重绘参数 |
-| 生图额度查询 | 账号卡片「查询额度」（`usage.query`） | 读取网页 `conversation/init` 中 `image_gen` 的 `remaining` 与 `reset_after`（重置时间） |
+| 模型列表 | `GET /v1/models` | 生图模型 ID：`gpt-image-2.6`（`kind: "image"`，支持生图与改图；网关请求请用该 ID 或省略 `model` 由宿主选默认模型） |
+| 文生图 | `POST /v1/images/generations` | ChatGPT 网页 `/backend-api/f/conversation`（上游 `model: "auto"` + `picture_v2`）通道；支持 `prompt`、`n`(1–4)、`size`、`quality`、`response_format`(`b64_json`/`url`) |
+| 图生图 / 改图 | `POST /v1/images/edits` | 支持 multipart 上传 `image` 文件（1–10 张，单张 ≤10 MiB、解码累计 ≤24 MiB）或 JSON `images: [{"image_url": "..."}]`（data URL 或公网 HTTPS 图，外链支持 PNG/JPEG/WebP）；不支持 `mask` 局部重绘参数 |
+| 生图额度查询 | 账号卡片「查询额度」（`usage.query`） | 读取网页 `conversation/init` 中 `image_gen` 的 `remaining` 与 `reset_after`，输出剩余次数与重置倒计时（`resetsAt`/`windows`） |
 | Token 自动续期 | 宿主生命周期（`token.ensure` / `token.refresh` / `token.expiring`） | 优先用 `refresh_token` 走 `https://auth.openai.com/oauth/token` 续期并 CAS 写回；RT 失效且存了密码+TOTP 时自动密码重登一次 |
 | 账号身份去重 | `account.identity` | 以账号邮箱作为稳定身份，重复导入同一邮箱会更新原账号而不是新增重复卡片 |
 
 技术实现为纯 Rust 编译到 `wasm32-unknown-unknown`（零 WASI 导入、无 `ui/` 目录、无原生进程/Python 依赖）。
-已在 **Agent2API v3.7.7** 配合真实免费号完成端到端验证：密码+TOTP 登录、Token 导入、RT 续期写回、生图额度查询、文生图（`b64_json`）、图生图（`response_format: "url"`）。
+已在 **Agent2API v3.7.7** 配合真实免费号完成 v0.1.1 端到端验证：密码+TOTP 登录与上游邮箱验证码风控（`email_otp_required` HTTP 403）结构化返回、单行 `authFileContent` 导入与多行 400 零部分写入、`import-txt.mjs` 批量/单行导入及代理核验兜底与重导去重、AT Token 导入、RT 续期 CAS 写回、生图额度查询（剩余次数与毫秒级重置时间）、文生图（`b64_json`）与参考图改图（multipart 上传出图）、`mask` 参数 HTTP 400 拒绝。
 
 ---
 
@@ -61,8 +61,9 @@ ChatGPT 网页端和 OpenAI 登录接口对 IP 质量敏感，**强烈建议为�
 
 - **添加账号时**：在添加账号表单的代理/网络面板里选择系统代理、直连或指定一条已保存代理（宿主会把该代理用于登录阶段的请求并绑定到账号上）。
 - **已入库账号**：在宿主「账号」列表里给账号绑定代理（账号行右键或批量修改代理）。
-- **导入脚本**：加 `--proxy http://127.0.0.1:7890` 会把该代理作为宿主账号代理对象绑定到每个导入的账号上，登录生图与后续额度刷新都会自动走它。
-- 宿主未绑定代理时默认跟随宿主的系统/全局代理出口。
+- **导入脚本**：加 `--proxy http://127.0.0.1:7890` 会把该代理作为宿主账号代理对象绑定到每个导入的账号上，登录生图与后续额度刷新都会自动走它。脚本 `parseProxyObject` **仅支持 `http://` 与 `socks5://`（或 `socks5h://`，会归一为 `socks5`）**；不支持 `https://` 类型的代理 URL（宿主自定义账号代理只接受 `http` / `socks5` 协议，传了会明确报错而不是静默按 http 去连）。脚本会显式提交 `protocol`、`host`、`port`、`username`、`password`；不带 `--proxy` 时请求体**省略 `proxy` 字段**（保留账号原有出口；宿主里显式传 `proxy: null` 表示“系统代理”而不是无代理）。
+- **代理持久化核验**：`POST /api/accounts` 同次返回 `proxySaved: true` 或经脚本检查确认后完成绑定；当返回 `proxySaved` 非 `true` 时，脚本会自动对该账号执行 `PATCH /api/accounts/<id>` 补写代理并再次从 `GET /api/accounts` 核对 `proxy` 的 `protocol`/`host`/`port`。若最终核对仍未绑定成功，脚本会计入“代理绑定失败”并以**非 0 退出码**结束，避免用户误以为已绑代理实际直连。
+- **未绑定代理时的行为**：本插件声明了 `"system_proxy_when_unset": false`，宿主在账号未设置代理时不会回落到系统代理，而是直连出网。因此使用代理时请务必在添加账号或导入脚本 `--proxy` 中显式指定代理，并确认代理绑定核验通过。
 
 ---
 
@@ -82,13 +83,13 @@ ChatGPT 网页端和 OpenAI 登录接口对 IP 质量敏感，**强烈建议为�
 
 ### 4.2 TXT 卡密导入（方式二）——全量兼容 magpie 5 种格式
 
-与 `magpie-gptpool` 的 `parseAccounts` 规则逐条对齐（已用 magpie 原版 JS 解析器做差分对拍，0 差异）：
+TXT 解析规则对齐 `magpie-gptpool` 的 `parseAccounts`（5 种布局与分隔符规则），仓库内附离线差分测试脚本 `tests/txt_differential.mjs`（支持用 `MAGPIE_CREDENTIALS_MJS` 指定 magpie `lib/credentials.mjs` 路径做原版函数对拍，也可不指定路径独立运行内部断言）：
 
 | 布局 | 示例 | 说明 |
 | --- | --- | --- |
 | 3 字段标准 | `邮箱----密码----2FA密钥` | 2FA 为 Base32 TOTP Secret（可含空格或短横线，长度 ≥16） |
 | 2 字段无 2FA | `邮箱----密码` | 未开 2FA 的账号（若上游要 MFA 会提示缺 2FA） |
-| 4 字段带邮箱链接 | `邮箱----密码----2FA----https://...` 或 `邮箱----密码----链接----2FA` | 链接与 2FA 顺序颠倒也能识别；链接只作为元数据保存，**不访问、不收码** |
+| 4 字段带邮箱链接 | `邮箱----密码----2FA----https://...` 或 `邮箱----密码----链接----2FA` | 链接与 2FA 顺序颠倒也能识别；链接仅作为 `mailUrl` 元数据存入加密 `secret` 备查（不进公开视图），插件**不访问、不用它自动收邮箱验证码**（JSON 输入按 magpie 规则忽略 `mailUrl`，邮箱链接列在 TXT 行格式中支持） |
 | 4 字段带 AT | `邮箱----密码----2FA----eyJ...` | 可带 `Bearer ` 前缀；自动识别 AT 是否本地过期 |
 | 5 字段带 RT | `邮箱----密码----2FA----eyJ...----rt_...`（或 `rt.1...`） | 第 5 列保存为 `refresh_token`；也兼容反序 `RT----AT` 以及第 5 列为邮箱链接 |
 
@@ -97,7 +98,7 @@ ChatGPT 网页端和 OpenAI 登录接口对 IP 质量敏感，**强烈建议为�
 - 支持 `----`、`---`、`--` 以及混合使用（如 `邮箱----密码--2FA`）。
 - 行首 `#`、`//` 注释行、空行、UTF-8 BOM 均自动处理；同一文件内重复邮箱只取第一条并计数去重。
 - **5 字段强烈建议用 `----` 分隔**：JWT 签名段本身可能包含 `--`，所以用 `--` 分隔且含 `--` 的 token 会被拒绝并提示改用 3 个以上连字符（不会把签名切断粘连）。
-- 单次解析上限 **100 个有效账号**，最大文件 **1 MiB**（插件表单文件读取上限为宿主规定的 256 KiB）。
+- 插件内 TXT 解析（`account.normalize`）单次上限 **100 个有效账号**、文本最大 **1 MiB**，弹窗文件选择框另受宿主表单上限 **256 KiB** 限制。随附 `scripts/import-txt.mjs` 面向整份卡密批量导入，逐行走单账号接口，**不受 100 个上限限制**（本地 TXT 文件大小上限仍为 **1 MiB**）。
 
 #### 如何在 Agent2API 里把「一个多行 TXT」批量导入号池？
 
@@ -107,7 +108,7 @@ ChatGPT 网页端和 OpenAI 登录接口对 IP 质量敏感，**强烈建议为�
    - 准备每个文件放 **1 行**账号的 `.txt` 文件（或把大 TXT 按行拆成若干小文件）。
    - 在「TXT 卡密导入」方式下，点击文件选择框，**一次多选多个 `.txt` 文件**。
    - Agent2API 宿主会显示原生进度条（`第 x / 共 y 个文件`），逐个调用本插件登录，并按邮箱自动去重更新，最后弹出原生汇总（`新增 X 个、更新 Y 个、失败 Z 个`）。
-   - 如果往单个文本框/单个文件里一次性塞了多行，插件会中止本次写入并给出明确操作提示，保证不会漏号。
+   - 如果往单个文本框/单个文件里一次性塞了多行（包括去重后只剩 1 个邮箱的多行、或 1 行有效 + 1 行坏行的情况），插件都会中止本次写入并给出明确提示，不静默只导第一行，保证不漏号。
 
 2. **方式二：用随附脚本一键导入单个多行大 TXT（推荐处理整份卡密文件）**
    - 零 npm 依赖，只需要本机装有 **Node.js ≥ 18**（自带 `node`）。
@@ -125,12 +126,15 @@ ChatGPT 网页端和 OpenAI 登录接口对 IP 质量敏感，**强烈建议为�
      --skip-invalid
    ```
 
-   - **鉴权参数**：
-     - 最简便：传 `--token <面板 accessToken>`（或环境变量 `AGENT2API_TOKEN`）；也可以在面板登录后从请求 `Authorization: Bearer ...` 拿到。
-     - 或者直接传管理员 `--username <用户名> --password <密码>`（脚本会自动计算面板 Altcha PoW 验证并完成 `/api/panel/login` 获取 token）。
-   - **行为与 magpie 对齐**：默认如果存在格式错误行会整批拒绝导入（提示先用 `--dry-run` 查看）；加 `--skip-invalid` 才会跳过坏行继续导入其余有效行。
-   - **并发与风控**：默认 `--concurrency 1` 串行登录（最稳），可调 `1~5`；脚本退出码 `0`=全部成功、`1`=有部分账号登录失败（会打印失败行号与原因明细）、`2`=参数或格式检查未通过。
-   - **去重**：重复运行同一文件不会堆重复卡片，已经存在的账号会显示为「已存在·更新凭据」。
+   - **完整参数与环境变量**（也可运行 `node scripts/import-txt.mjs --help` 查看）：
+     - **文件**：位置参数 `<账号.txt>` 或 `--file <路径>`（`--file` 优先）。
+     - **连接**：`--server <url>`（默认取环境变量 `AGENT2API_URL`，未设置时为 `http://127.0.0.1:3065`）、`--provider <id>`（默认 `gpt-free`）。
+     - **鉴权**：`--token <面板 accessToken>`（别名 `--key`，或环境变量 `AGENT2API_TOKEN`）；或 `--username <用户名>` + `--password <密码>`（或环境变量 `AGENT2API_ADMIN_USER`、`AGENT2API_ADMIN_PASSWORD`，脚本自动完成面板 PoW 验证登录拿 token）。
+     - **其他选项**：`--proxy <url>`（仅 `http://`/`socks5://`/`socks5h://`）、`--skip-invalid`、`--concurrency <1-5>`、`--timeout <秒>`（单次账号登录导入请求超时，默认 `300` 秒）、`--dry-run`、`-h`/`--help`。选项同时支持 `--opt value` 与 `--opt=value` 写法；选项缺参数值会直接报错退出，不会静默吞掉后面的选项。所有请求均带超时控制。
+     - **退出码**：`0`=全部成功（`--dry-run` 本地预览恒为 0 且不发起网络请求）、`1`=存在账号登录导入失败或指定 `--proxy` 后代理绑定失败（会打印行号/脱敏邮箱与失败原因）、`2`=参数、文件或格式检查等前置错误。
+   - **行为与 magpie 对齐**：正式导入默认如果存在格式错误行会整批拒绝导入（提示先用 `--dry-run` 查看）；加 `--skip-invalid` 才会跳过坏行继续导入其余有效行。
+   - **并发与风控**：默认 `--concurrency 1` 串行登录（最稳），可调 `1~5`。
+   - **去重**：脚本会先查询宿主已有账号 ID 集合，重复运行同一文件时同一邮箱按 identity 合并更新原账号（统计为“更新去重”），不会堆重复卡片，也不会因 `proxy` 字段缺省而覆盖已有账号的代理设置。
 
 ---
 
@@ -195,11 +199,13 @@ curl http://127.0.0.1:3065/v1/images/edits \
 
 ### 参数映射与说明
 
-- `model`：`gpt-image-2.6`（或 `gpt-image-2` / `auto`）都映射到网页端 `model: "auto"` + `system_hints: ["picture_v2"]`。
-- `size`：解析 `宽x高` 后按 chatgpt2api 的规则就近映射到网页宽高比枚举 `1:1` / `4:3` / `3:4` / `16:9` / `9:16`（写入 `image_generation_settings.aspect_ratio`）；不传或 `auto` 默认 `1:1`。网页端并不承诺精确像素值，实际返回图尺寸由上游决定（常见约 1254×1254）。
-- `quality`：`auto` 不附加质量提示；其他非空值（如 `low` / `medium` / `high`）会以提示词形式追加 `输出图片质量为 <quality>。`（与上游 chatgpt2api 一致）。
-- `n`：支持 `1`–`4`，插件内串行生成并合并到 `data` 数组返回。
-- `response_format`：`b64_json` 或 `url` 由 Agent2API 宿主统一转换输出。
+- `model`：使用目录模型 `gpt-image-2.6`（不传或留空由宿主选默认生图模型）；显式传其它模型 ID 会返回 400 `model_not_supported` 且不发起上游生图。插件内部发往上游网页对话的请求固定使用 `model: "auto"` + `system_hints: ["picture_v2"]`。
+- `size`：由宿主校验格式（`auto` 或 `宽x高`）。`auto` 或不传时**省略 `image_generation_settings`**，由上游按提示词自动决定宽高比；传 `宽x高` 时按 `chatgpt2api` 规则就近映射到网页宽高比枚举 `1:1` / `4:3` / `3:4` / `16:9` / `9:16`（例如 `1024x1024`→`1:1`、`1536x1024`→`4:3`、`1024x1536`→`3:4`、`1792x1024`→`16:9`、`1024x1792`→`9:16`，其余正整数 `宽x高` 按宽高比对数距离就近取上述枚举，写入 `image_generation_settings.aspect_ratio`）。网页端不承诺精确像素值，实际返回尺寸由上游决定。
+- `quality`：`auto` 不附加质量提示；宿主允许的非 `auto` 值（如 `low` / `medium` / `high` / `standard`）会以提示词形式追加 `输出图片质量为 <quality>。`（与上游 chatgpt2api 一致；`quality` 长度限制 ≤32 字符且仅允许 ASCII 字母数字、`-`、`_`，异常字符值安全忽略）。
+- `n`：支持 `1`–`4`（默认 `1`，**建议用 `1`**；非整数或超出范围返回 400 `invalid_n`）。`n > 1` 时插件内串行创建 `n` 个独立会话生成，全部成功才返回长度为 `n` 的 `data` 数组（一旦某张在提交后失败会返回不确定结果错误，不会用残缺数组充当成功）。
+- 不支持 `mask` 与 `input_fidelity`：非空 `mask` / `input_fidelity` 会返回 HTTP 400 参数错误（网关层与插件层均会拦截，不会静默忽略后整图重绘）；`background` 或 `moderation` 传非 `auto` 的非默认非空值也会返回 400 `unsupported_parameter`。参数与本地输入类确定性错误均已声明 `hard_stop` 策略，不会触发宿主整家提供商降级 30 分钟或换号重试。
+- 防重复扣费：只有在对话尚未成功提交（未拿到会话 ID 的初始阶段 401）时才允许刷新 token 重试一次；一旦对话已提交拿到会话 ID，后续轮询/下载遇到 401 只刷新凭证重试拉取**同一个会话**的结果，绝不重新创建对话生成。已提交后的超时/下载失败返回 ≥500 错误（宿主标记 `image_output_uncertain` 硬停），不会换号重发重复扣费。
+- `response_format`：`b64_json`（默认）或 `url` 由 Agent2API 宿主统一转换输出；插件返回前已校验图片魔数（PNG/JPEG/WebP/GIF）与尺寸非零。
 - 超时与耗时：单张图正常约 20–90 秒；客户端请求超时建议设为 **≥ 300 秒**。
 
 ---
@@ -217,7 +223,8 @@ curl http://127.0.0.1:3065/v1/images/edits \
 其他安全行为：
 
 - 远程参考图 URL 通过宿主 `resources.fetch-public.v1` 拉取（不带账号 Cookie、禁止私网地址）；生成的图片下载 URL 只有在同域 `chatgpt.com` 时才附带 `Authorization: Bearer`。
-- `public` 账号公开视图只包含邮箱、UID、`tokenTail`、`expiresAt` 等展示字段；密码、TOTP、AT/RT 只放在宿主加密保存的 `secret` 中。
+- `public` 账号公开视图只包含邮箱、UID、`tokenTail`（末 6 位）、`expiresAt`、`canRefresh`、`plan` 等安全展示字段；密码、TOTP、AT/RT、可选的邮箱链接 `mailUrl` 与内部稳定身份标识只放在宿主加密保存的 `secret` 中。
+- 凭证刷新只针对明确返回 OAuth `invalid_grant` 的失效 RT 判定为 `refresh_token_expired` 并允许密码重登兜底；遇到代理 Cloudflare 拦截、地区风控、429 限流或 5xx 时返回可重试的临时错误（HTTP 503，不触发 `relogin_required`），避免误判 RT 失效或错误密码导致锁号。CAS 写回严格检查 `updated` 结果，冲突时收敛并发新凭据或返回 503 可重试错误，绝不谎报未落库的内存 token。
 - 遇到上游 Cloudflare 拦截或 `email_otp_verification` 会返回明确错误，绝不尝试破解或绕过验证。
 
 ---
@@ -258,6 +265,8 @@ src/
 scripts/
   pack.sh                   本地构建打包脚本
   import-txt.mjs            单个大 TXT 一键批量导入号池脚本（零 npm 依赖）
+tests/
+  txt_differential.mjs      离线 TXT 解析自检与可选 magpie 原版差分对拍脚本
 assets/                     插件图标
 licenses/                   第三方 MIT 来源与版权声明
 .github/workflows/          tag 自动构建并发布 GitHub Release 的 CI
@@ -268,7 +277,7 @@ licenses/                   第三方 MIT 来源与版权声明
 ## 8. 发布为社区插件（维护者）
 
 1. 修改 `Cargo.toml` 与 `pack.json` 中的 `version`（保持一致），提交代码。
-2. 打并推送对应标签：`git tag v0.1.0 && git push origin v0.1.0`。
+2. 打并推送对应标签（须与 `pack.json`/`Cargo.toml` 版本一致）：`git tag v0.1.1 && git push origin v0.1.1`。
 3. `.github/workflows/release.yml` 会自动在 Ubuntu 上编译 WASM、校验版本与包结构、打平 ZIP、生成 `.sha256`，并创建正式 GitHub Release（非 Draft、非 Pre-release）。
 4. 确保仓库为 **Public** 且带有 topic **`agent2api-plugin`**，即可被社区自动发现机制收录；也可通过 `owner/repo` 直接 GitHub 安装。
 

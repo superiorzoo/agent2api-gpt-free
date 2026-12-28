@@ -91,7 +91,7 @@ pub fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() && bytes[i + 1].is_ascii_hexdigit() && bytes[i + 2].is_ascii_hexdigit() {
             if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
                 if let Ok(v) = u8::from_str_radix(hex, 16) {
                     out.push(v);
@@ -134,15 +134,27 @@ pub fn query_param_from_url(url: &str, key: &str) -> Option<String> {
 
 pub fn origin_of(url: &str) -> Option<String> {
     let (scheme, rest) = url.split_once("://")?;
-    if scheme != "https" && scheme != "http" {
+    let scheme_lc = scheme.to_ascii_lowercase();
+    if scheme_lc != "https" && scheme_lc != "http" {
         return None;
     }
     let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let host = &rest[..host_end];
-    if host.is_empty() || host.contains('@') {
+    if host.is_empty() || host.contains('@') || host.contains('\\') || host.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return None;
     }
-    Some(format!("{}://{}", scheme.to_ascii_lowercase(), host.to_ascii_lowercase()))
+    let mut h = host.to_ascii_lowercase();
+    if scheme_lc == "https" {
+        if let Some(stripped) = h.strip_suffix(":443") {
+            h = stripped.to_string();
+        }
+    } else if let Some(stripped) = h.strip_suffix(":80") {
+        h = stripped.to_string();
+    }
+    if h.is_empty() {
+        return None;
+    }
+    Some(format!("{scheme_lc}://{h}"))
 }
 
 pub fn host_of(url: &str) -> String {
@@ -203,7 +215,7 @@ pub fn parse_iso8601_ms(s: &str) -> Option<i64> {
     let hh = num(11, 2)?;
     let mm = num(14, 2)?;
     let ss = num(17, 2)?;
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || !(0..24).contains(&hh) || !(0..60).contains(&mm) || !(0..60).contains(&ss) {
         return None;
     }
     let mut millis = (days_from_civil(y, m, d) * 86400 + hh * 3600 + mm * 60 + ss) * 1000;
@@ -221,24 +233,54 @@ pub fn parse_iso8601_ms(s: &str) -> Option<i64> {
         }
         rest = &frac_all[adv..];
     }
-    if rest.is_empty() || rest.starts_with('Z') || rest.starts_with('z') {
+    if rest.starts_with('Z') || rest.starts_with('z') {
         return Some(millis);
     }
-    if rest.len() >= 6 && (rest.starts_with('+') || rest.starts_with('-')) {
-        let sign = if rest.starts_with('-') { -1 } else { 1 };
-        let oh: i64 = rest[1..3].parse().ok()?;
-        let om: i64 = rest[4..6].parse().ok()?;
+    if rest.len() >= 6 {
+        let rb = rest.as_bytes();
+        if rb[0] != b'+' && rb[0] != b'-' {
+            return None;
+        }
+        if rb.get(3) != Some(&b':') {
+            return None;
+        }
+        let oh: i64 = std::str::from_utf8(rb.get(1..3)?).ok()?.parse().ok()?;
+        let om: i64 = std::str::from_utf8(rb.get(4..6)?).ok()?.parse().ok()?;
+        if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
+            return None;
+        }
+        let sign = if rb[0] == b'-' { -1 } else { 1 };
         millis -= sign * (oh * 3600 + om * 60) * 1000;
+        return Some(millis);
     }
-    Some(millis)
+    None
 }
 
+/// JavaScript `\s` / `.trim()` 空白集合（含 U+FEFF，不含 U+0085）。
+pub(crate) fn is_js_whitespace(c: char) -> bool {
+    matches!(c,
+        '\t' | '\u{0B}' | '\u{0C}' | ' ' | '\u{A0}' | '\u{FEFF}'
+        | '\n' | '\r' | '\u{2028}' | '\u{2029}'
+        | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}')
+}
+
+/// 对齐 magpie `value.replace(/^Bearer\s+/i, "")`：不预 trim、仅在开头匹配 Bearer + 至少一个 JS 空白。
 pub fn strip_bearer(s: &str) -> &str {
-    let t = s.trim();
-    if t.len() >= 7 && t[..7].eq_ignore_ascii_case("bearer ") {
-        t[7..].trim()
-    } else {
-        t
+    let bytes = s.as_bytes();
+    if bytes.len() < 7 || !bytes[..6].eq_ignore_ascii_case(b"bearer") {
+        return s;
+    }
+    // bytes 0..6 已确认全是 ASCII 字母，因此字节下标 6 必为 UTF-8 字符边界。
+    let mut end: Option<usize> = None;
+    for (rel_i, ch) in s[6..].char_indices() {
+        if !is_js_whitespace(ch) {
+            break;
+        }
+        end = Some(6 + rel_i + ch.len_utf8());
+    }
+    match end {
+        Some(pos) => &s[pos..],
+        None => s,
     }
 }
 
@@ -255,7 +297,7 @@ pub fn image_dims(data: &[u8]) -> Option<(u32, u32, String)> {
     if data.len() >= 10 && (data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a")) {
         let w = u16::from_le_bytes([data[6], data[7]]) as u32;
         let h = u16::from_le_bytes([data[8], data[9]]) as u32;
-        return Some((w, h, "image/gif".to_string()));
+        return if w > 0 && h > 0 { Some((w, h, "image/gif".to_string())) } else { None };
     }
     if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP" {
         if data.len() >= 30 && &data[12..16] == b"VP8X" {
@@ -287,9 +329,13 @@ pub fn image_dims(data: &[u8]) -> Option<(u32, u32, String)> {
                 i += 1;
                 continue;
             }
-            if marker == 0xD8 || marker == 0xD9 || (0xD0..=0xD7).contains(&marker) {
+            if marker == 0xD8 || marker == 0xD9 || marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
                 i += 2;
                 continue;
+            }
+            if marker == 0xDA {
+                // SOS 之后为压缩熵数据，不再扫描伪 marker。
+                return None;
             }
             let seg_len = u16::from_be_bytes([data[i + 2], data[i + 3]]) as usize;
             if seg_len < 2 {
@@ -330,5 +376,74 @@ mod tests {
     fn query_and_origin() {
         assert_eq!(query_param_from_url("https://platform.openai.com/auth/callback?code=abc%2Bdef&state=x", "code").unwrap(), "abc+def");
         assert_eq!(origin_of("https://abc.blob.core.windows.net/x?sig=1").unwrap(), "https://abc.blob.core.windows.net");
+        assert_eq!(origin_of("https://chatgpt.com:443/x"), Some("https://chatgpt.com".to_string()));
+        assert_eq!(origin_of("HTTPS://CHATGPT.COM/x"), Some("https://chatgpt.com".to_string()));
+        assert_eq!(origin_of("https://chatgpt.com:8443/x"), Some("https://chatgpt.com:8443".to_string()));
+        assert_eq!(origin_of("https://chatgpt.com@evil.com/x"), None);
+        assert_eq!(origin_of("https://chatgpt.com\\@evil.com/x"), None);
+        assert_eq!(origin_of("https://evilchatgpt.com/x"), Some("https://evilchatgpt.com".to_string()));
+        assert_eq!(percent_decode("%+f%2B+"), "% f+ ");
+    }
+
+    #[test]
+    fn strip_bearer_never_panics_and_matches_magpie_semantics() {
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.e30.sig";
+        assert_eq!(strip_bearer(&format!("Bearer {jwt}")), jwt);
+        assert_eq!(strip_bearer(&format!("bearer\t{jwt}")), jwt);
+        assert_eq!(strip_bearer(&format!("Bearer\u{FEFF}{jwt}")), jwt);
+        assert_eq!(strip_bearer(&format!("Bearer \u{00A0}{jwt}")), jwt);
+        // 前导空格先不剥：交给外层 js_trim 后才 trim，与 magpie 顺序一致
+        assert_eq!(strip_bearer(&format!("  Bearer {jwt}")), format!("  Bearer {jwt}"));
+        assert_eq!(strip_bearer("Bearer"), "Bearer");
+        assert_eq!(strip_bearer("😀😀"), "😀😀");
+        assert_eq!(strip_bearer("Bearer中0"), "Bearer中0");
+        assert_eq!(strip_bearer("😀😀中文测试emoji🎉"), "😀😀中文测试emoji🎉");
+        for ch in ['😀', '中', 'é', '\u{FEFF}', '\u{85}', '\u{A0}', '\t'] {
+            for pos in 0..6 {
+                let mut s = "xxxxxx".to_string();
+                s.replace_range(pos..pos + 1, &ch.to_string());
+                let _ = strip_bearer(&s);
+            }
+        }
+    }
+
+    #[test]
+    fn iso8601_rejects_malformed_without_panic() {
+        assert_eq!(parse_iso8601_ms("2026-12-28T12:00:00+08:00"), parse_iso8601_ms("2026-12-28T04:00:00Z"));
+        let utc_ms = parse_iso8601_ms("2026-12-28T12:00:00Z").unwrap();
+        assert_eq!(parse_iso8601_ms("2026-12-28T12:00:00.25Z"), Some(utc_ms + 250));
+        assert_eq!(civil_from_days(utc_ms.div_euclid(86_400_000)), (2026, 12, 28));
+        for bad in [
+            "2026-12-28T12:00:00+中00",
+            "2026-12-28T12:00:00+05中",
+            "2026-12-28T12:00:00+056",
+            "2026-12-28T12:00:00junk",
+            "2026-12-28T25:00:00Z",
+        ] {
+            assert_eq!(parse_iso8601_ms(bad), None, "{bad} should be rejected");
+        }
+        // 字节级边界模糊输入零 panic 验证
+        for n in 0..40 {
+            let s = "2026-12-28T12:00:00+08:00中";
+            let cut = (0..=s.len()).find(|&i| i >= n.min(s.len())).unwrap_or(s.len());
+            if let Some(valid_cut) = s.char_indices().map(|(i, _)| i).chain(std::iter::once(s.len())).find(|&i| i >= cut) {
+                let _ = parse_iso8601_ms(&s[..valid_cut]);
+            }
+        }
+    }
+
+    #[test]
+    fn image_dims_handles_truncated_and_malformed_inputs() {
+        let jpeg = vec![0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x40, 0x00, 0x80, 0x01, 0x11, 0x00, 0x00];
+        for cut in 0..=jpeg.len() {
+            assert!(std::panic::catch_unwind(|| image_dims(&jpeg[..cut])).is_ok());
+        }
+        assert_eq!(image_dims(&jpeg), Some((128, 64, "image/jpeg".to_string())));
+        for cut in 0..11 {
+            assert_eq!(image_dims(&jpeg[..cut]), None, "cut at {cut} must not parse dimensions");
+        }
+        let zero_seg = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+        assert_eq!(image_dims(&zero_seg), None);
+        assert_eq!(image_dims(b"GIF89a\x00\x00\x01\x00\x00\x00"), None);
     }
 }

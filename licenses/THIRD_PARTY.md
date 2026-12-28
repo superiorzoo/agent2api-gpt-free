@@ -11,7 +11,9 @@
 
 2. **puaicg/magpie-gptpool**（fork 自 `yang0/magpie-gptfree`） — MIT License
    - 仓库：https://github.com/puaicg/magpie-gptpool
-   - 参考范围：`lib/credentials.mjs` 的 `parseAccounts` 5 种卡密行格式与分隔符切分规则（对应 `src/txt.rs` 与 `scripts/import-txt.mjs`）、Sentinel 登录 PoW 算法（FNV-1a + avalanche，源自 `sentinel.py`，对应 `src/pow.rs`）、邮箱+密码+TOTP OAuth 流程（源自 `auth_worker.py`，对应 `src/auth.rs`）。
+   - 上游：https://github.com/yang0/magpie-gptfree
+   - 参考范围：`lib/credentials.mjs` 的 `parseAccounts` 5 种卡密行格式与分隔符切分规则（对应 `src/txt.rs` 与 `scripts/import-txt.mjs`）、Sentinel 登录 PoW 算法（FNV-1a + avalanche，源自 `python/utils/sentinel.py`，对应 `src/pow.rs`）、邮箱+密码+TOTP OAuth 流程（参考 `python/auth_worker.py` 的流程描述，对应 `src/auth.rs`）。
+   - 说明：`magpie-gptpool` 的 `python/auth_worker.py` 上游源自 `yang0/chatgpt2api-dsh` 的 `scripts/auth-worker.py`（https://github.com/yang0/chatgpt2api-dsh ，MIT License，`Copyright (c) 2026 ChatGPT2API DSH integration contributors`）；本插件 `src/auth.rs` 为独立 Rust 实现，仅参考其公开 OAuth 流程。
 
 ---
 
@@ -19,9 +21,10 @@
 
 MIT License
 
-Copyright (c) 2026 kunkun (chatgpt2api)
-Copyright (c) 2026 yang0 (magpie-gptfree upstream: https://github.com/yang0/magpie-gptfree)
-Copyright (c) 2026 puaicg (magpie-gptpool fork: https://github.com/puaicg/magpie-gptpool)
+Copyright (c) 2026 kunkun
+Copyright (c) 2026 yang0 (upstream: https://github.com/yang0/magpie-gptfree)
+Copyright (c) 2026 puaicg (this fork: https://github.com/puaicg/magpie-gptpool)
+Copyright (c) 2026 ChatGPT2API DSH integration contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

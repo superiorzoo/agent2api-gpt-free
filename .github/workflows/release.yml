@@ -7,9 +7,8 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag to create (must match pack.json version, e.g. v0.1.0)'
+        description: 'Release tag to create (must match pack.json version, e.g. v0.1.1)'
         required: true
-        default: 'v0.1.0'
 
 permissions:
   contents: write
@@ -55,43 +54,9 @@ jobs:
             exit 1
           fi
 
-      - name: Build WASM release
-        run: cargo build --release --target wasm32-unknown-unknown --locked
-
-      - name: Package flat ZIP and sha256
+      - name: Build WASM release and package flat ZIP
         shell: bash
-        run: |
-          python3 - <<'PY'
-          import json, pathlib, zipfile, hashlib, subprocess
-          root = pathlib.Path('.')
-          pack = json.loads((root / 'pack.json').read_text(encoding='utf-8'))
-          pkg_name = next(l.split('=', 1)[1].strip().strip('"') for l in (root / 'Cargo.toml').read_text(encoding='utf-8').splitlines() if l.strip().startswith('name') and '=' in l)
-          meta = json.loads(subprocess.check_output(['cargo', 'metadata', '--format-version', '1', '--no-deps']).decode('utf-8'))
-          cargo_name = pkg_name.replace('-', '_') + '.wasm'
-          p = pathlib.Path(meta['target_directory']) / 'wasm32-unknown-unknown' / 'release' / cargo_name
-          assert p.exists(), f'missing wasm: {p}'
-          wasm_rel = pack['entry']['wasm32-unknown-unknown']
-          out_name = f"{pack['id']}-{pack['version']}-wasm32-unknown-unknown.zip"
-          dist = root / 'dist'
-          dist.mkdir(exist_ok=True)
-          out = dist / out_name
-          with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
-              z.write(root / 'pack.json', 'pack.json')
-              z.write(root / 'wasm.json', 'wasm.json')
-              z.write(p, wasm_rel)
-              for f in sorted((root / 'assets').rglob('*')):
-                  if f.is_file():
-                      z.write(f, f.relative_to(root).as_posix())
-          with zipfile.ZipFile(out) as z:
-              names = z.namelist()
-              assert 'pack.json' in names and 'wasm.json' in names and wasm_rel in names, names
-              assert all(not n.startswith('/') and '..' not in n for n in names), names
-          assert out.stat().st_size <= 24 * 1024 * 1024, 'ZIP > 24 MiB'
-          assert p.stat().st_size <= 16 * 1024 * 1024, 'WASM > 16 MiB'
-          digest = hashlib.sha256(out.read_bytes()).hexdigest()
-          (dist / (out_name + '.sha256')).write_text(f"{digest}  {out_name}\n", encoding='utf-8')
-          print('Packaged:', out, out.stat().st_size, 'bytes')
-          PY
+        run: bash scripts/pack.sh
 
       - name: Publish GitHub Release (full, non-draft, non-prerelease)
         env:

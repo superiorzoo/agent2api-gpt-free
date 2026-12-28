@@ -6,6 +6,7 @@
 ## 常用命令
 
 - 单元测试：`cargo test --lib`
+- 离线 TXT 差分测试：`node tests/txt_differential.mjs`（可用 `MAGPIE_CREDENTIALS_MJS=<credentials.mjs 路径>` 或第一个位置参数传入 magpie 解析器做原版对拍，未提供时独立跑内部断言）。
 - 构建 WASM：`cargo build --release --target wasm32-unknown-unknown`（需先 `rustup target add wasm32-unknown-unknown`）。
 - 打包：`bash scripts/pack.sh` 会把根目录 `pack.json`、`wasm.json`、`gpt-free.wasm`、`assets/` 打平进 `dist/agent2api-gpt-free-<version>-wasm32-unknown-unknown.zip`（或走 GitHub Actions Release CI）。
 - 本地隔离测试：下载独立 `agent2api-server` 到隔离目录，设置独立的 `AGENT2API_PROXY_HOME`、空闲 `AGENT2API_PROXY_PORT` 与 `AGENT2API_HOST=127.0.0.1` 启动（严禁使用默认 `~/.agent2api` 目录）。
@@ -29,7 +30,8 @@
 | `src/` | Rust WASM 源码：`lib.rs`（ABI 分发/元数据/错误语义）、`txt.rs`（magpie 5 种 TXT/JSON 解析）、`auth.rs`（密码/TOTP/PKCE/Sentinel 登录与 RT 续期）、`http.rs`（宿主 http.v1/Cookie 罐/安全重定向封装）、`account.rs`（归一化/公开视图/身份去重/token.ensure/refresh/expiring CAS 写回）、`webapi.rs`（网页 bootstrap/prepare/sentinel/conduit/SSE/上传/轮询/下载）、`image_gen.rs`（images.generate / images.edit 入口）、`models.rs`（静态生图模型目录）、`pow.rs` / `turnstile.rs`（PoW 与 Turnstile 计算）、`quota.rs`（生图额度查询）、`login.rs`（auth.methods 表单声明）、`util.rs`（纯函数工具） | 前端 `ui/` 目录、原生可执行代码 |
 | `assets/` | 插件与提供商图标（png） | 大文件 |
 | `licenses/` | 参考 MIT 代码的第三方版权声明 | 自有许可证（根 `LICENSE`） |
-| `scripts/` | `pack.sh`（构建打包 ZIP）、`import-txt.mjs`（单个大 TXT 批量导入辅助脚本） | 临时输出产物 |
+| `scripts/` | `pack.sh`（构建打包 ZIP，含构建路径 remap 与泄漏自检）、`import-txt.mjs`（单个大 TXT 批量导入辅助脚本） | 临时输出产物 |
+| `tests/` | 离线契约与差分测试脚本（如 `txt_differential.mjs`，零 npm 依赖、不访问上游） | 真实账号凭据、联网生图测试 |
 | `dist/`（gitignore） | `pack.sh` 生成的 ZIP 与 `.sha256` | 提交进 git |
 | `.github/workflows/` | CI 构建与 `v*` tag 自动发布 Release | 密钥硬编码 |
 | `_tools/`（gitignore） | 本地隔离 agent2api-server、便携 Rust、参考克隆、测试 cookie/DB 副本 | 提交进 git 的内容 |
