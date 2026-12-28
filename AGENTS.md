@@ -8,7 +8,7 @@
 - 单元测试：`cargo test --lib`
 - 构建 WASM：`cargo build --release --target wasm32-unknown-unknown`（需先 `rustup target add wasm32-unknown-unknown`）。
 - 打包：`bash scripts/pack.sh` 会把根目录 `pack.json`、`wasm.json`、`gpt-free.wasm`、`assets/` 打平进 `dist/agent2api-gpt-free-<version>-wasm32-unknown-unknown.zip`（或走 GitHub Actions Release CI）。
-- 本地隔离测试：`_tools/run-server.sh` 启动独立 `agent2api-server`（`AGENT2API_PROXY_HOME` 指向 `_tools/server-data/home`，端口 `19387`，监听 `127.0.0.1`）。
+- 本地隔离测试：下载独立 `agent2api-server` 到隔离目录，设置独立的 `AGENT2API_PROXY_HOME`、空闲 `AGENT2API_PROXY_PORT` 与 `AGENT2API_HOST=127.0.0.1` 启动（严禁使用默认 `~/.agent2api` 目录）。
 
 ## 红线
 
