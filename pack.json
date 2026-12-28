@@ -1,0 +1,23 @@
+{
+  "id": "agent2api-gpt-free",
+  "name": "ChatGPT 免费生图池",
+  "description": "面向 ChatGPT 免费号网页通道的生图/改图与额度查询插件，支持单账号添加和 magpie 兼容的多格式 TXT 批量导入。",
+  "version": "0.1.0",
+  "protocol": 1,
+  "license": "AGPL-3.0-only",
+  "provider_category": "web",
+  "providers": [
+    {
+      "id": "gpt-free",
+      "label": "ChatGPT 免费生图",
+      "order": 100,
+      "default_enabled": true
+    }
+  ],
+  "entry": {
+    "wasm32-unknown-unknown": "gpt-free.wasm"
+  },
+  "icons": "assets",
+  "homepage": "https://github.com/superiorzoo/agent2api-gpt-free",
+  "min_app_version": "3.7.6"
+}

@@ -1,0 +1,115 @@
+name: Release Plugin
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag to create (must match pack.json version, e.g. v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-wasm32-${{ hashFiles('Cargo.lock') }}
+
+      - name: Verify tag matches pack.json version
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag_name }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          PKG_VER=$(python3 -c "import json;print(json.load(open('pack.json'))['version'])")
+          if [ "$TAG" != "v$PKG_VER" ]; then
+            echo "::error::Tag $TAG does not match pack.json version v$PKG_VER"
+            exit 1
+          fi
+          cargo_ver=$(python3 -c "import tomllib;print(tomllib.load(open('Cargo.toml','rb'))['package']['version'])")
+          if [ "$PKG_VER" != "$cargo_ver" ]; then
+            echo "::error::pack.json version $PKG_VER != Cargo.toml version $cargo_ver"
+            exit 1
+          fi
+
+      - name: Build WASM release
+        run: cargo build --release --target wasm32-unknown-unknown --locked
+
+      - name: Package flat ZIP and sha256
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, zipfile, hashlib, subprocess
+          root = pathlib.Path('.')
+          pack = json.loads((root / 'pack.json').read_text(encoding='utf-8'))
+          pkg_name = next(l.split('=', 1)[1].strip().strip('"') for l in (root / 'Cargo.toml').read_text(encoding='utf-8').splitlines() if l.strip().startswith('name') and '=' in l)
+          meta = json.loads(subprocess.check_output(['cargo', 'metadata', '--format-version', '1', '--no-deps']).decode('utf-8'))
+          cargo_name = pkg_name.replace('-', '_') + '.wasm'
+          p = pathlib.Path(meta['target_directory']) / 'wasm32-unknown-unknown' / 'release' / cargo_name
+          assert p.exists(), f'missing wasm: {p}'
+          wasm_rel = pack['entry']['wasm32-unknown-unknown']
+          out_name = f"{pack['id']}-{pack['version']}-wasm32-unknown-unknown.zip"
+          dist = root / 'dist'
+          dist.mkdir(exist_ok=True)
+          out = dist / out_name
+          with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
+              z.write(root / 'pack.json', 'pack.json')
+              z.write(root / 'wasm.json', 'wasm.json')
+              z.write(p, wasm_rel)
+              for f in sorted((root / 'assets').rglob('*')):
+                  if f.is_file():
+                      z.write(f, f.relative_to(root).as_posix())
+          with zipfile.ZipFile(out) as z:
+              names = z.namelist()
+              assert 'pack.json' in names and 'wasm.json' in names and wasm_rel in names, names
+              assert all(not n.startswith('/') and '..' not in n for n in names), names
+          assert out.stat().st_size <= 24 * 1024 * 1024, 'ZIP > 24 MiB'
+          assert p.stat().st_size <= 16 * 1024 * 1024, 'WASM > 16 MiB'
+          digest = hashlib.sha256(out.read_bytes()).hexdigest()
+          (dist / (out_name + '.sha256')).write_text(f"{digest}  {out_name}\n", encoding='utf-8')
+          print('Packaged:', out, out.stat().st_size, 'bytes')
+          PY
+
+      - name: Publish GitHub Release (full, non-draft, non-prerelease)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
+        shell: bash
+        run: |
+          PKG_VER=$(python3 -c "import json;print(json.load(open('pack.json'))['version'])")
+          ZIP="dist/agent2api-gpt-free-${PKG_VER}-wasm32-unknown-unknown.zip"
+          NOTES="ChatGPT 免费号网页通道生图/改图插件 v${PKG_VER}
+
+          - 支持 /v1/images/generations、/v1/images/edits 与生图额度查询
+          - 兼容 magpie 5 种 TXT 卡密格式，支持单账号登录/导入与批量进池（附 scripts/import-txt.mjs）
+          - 纯 Rust WASM，无 WASI 导入，不修改 Agent2API 本体"
+          NOTES=$(echo "$NOTES" | sed 's/^          //')
+          if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$ZIP" "$ZIP.sha256" --repo "${{ github.repository }}" --clobber
+            gh release edit "$RELEASE_TAG" --repo "${{ github.repository }}" --draft=false --prerelease=false
+          else
+            gh release create "$RELEASE_TAG" "$ZIP" "$ZIP.sha256" --repo "${{ github.repository }}" --title "agent2api-gpt-free $RELEASE_TAG" --notes "$NOTES"
+          fi

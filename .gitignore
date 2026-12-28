@@ -1,0 +1,8 @@
+/target/
+/_tools/
+/_scratch/
+/dist/
+*.wasm
+*.zip
+.DS_Store
+Thumbs.db

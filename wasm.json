@@ -1,0 +1,30 @@
+{
+  "abi": 1,
+  "verified": true,
+  "requires": [
+    "http.v1",
+    "http.timeout.v1",
+    "accounts.cas.v1",
+    "accounts.identity.v1",
+    "clock.v1",
+    "random.v1",
+    "locks.v1",
+    "catalog.v1",
+    "login.forms.v1",
+    "errors.v1",
+    "state.v1",
+    "resources.v1",
+    "resources.fetch-public.v1",
+    "images.v1"
+  ],
+  "origins": [
+    "https://chatgpt.com",
+    "https://auth.openai.com",
+    "https://platform.openai.com",
+    "https://sentinel.openai.com",
+    "https://*.oaiusercontent.com",
+    "https://oaiusercontent.com"
+  ],
+  "memory_mib": 128,
+  "concurrency": 4
+}
